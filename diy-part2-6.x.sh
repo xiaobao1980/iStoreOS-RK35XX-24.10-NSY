@@ -183,12 +183,15 @@ fi
 # （bifurcation 主控）打 PERST 脉冲后才可训练；同步 probe 下 pcie3x2 必然
 # 在 pcie3x1 等待结束后才开始 → 永远训练不了。异步 probe 让两者并行。
 # （base dtsi 重排序已放弃：istoreos 补丁系列前置状态漂移 + dtc 删除重建不换序）
-# 补丁以 6.6 为基线；在 25.12/6.12 构建线若 quilt 报 fuzz/fail，需按 6.12 rebase。
-SRC_PATCH_DIR="$GITHUB_WORKSPACE/configfiles/patches-6.6"
+# 补丁按内核版本分目录存放（patches-6.6 / patches-6.12 上下文不同，不可混用）：
+# 依探测到的 KP_DIR 版本选源目录，缺对应目录时回退 patches-6.6。
+KVER="${KP_DIR##*patches-}"
+SRC_PATCH_DIR="$GITHUB_WORKSPACE/configfiles/patches-${KVER}"
+[ -d "$SRC_PATCH_DIR" ] || SRC_PATCH_DIR="$GITHUB_WORKSPACE/configfiles/patches-6.6"
 if [ -d "$SRC_PATCH_DIR" ]; then
 	mkdir -p "$KP_DIR"
 	cp -a "$SRC_PATCH_DIR/"* "$KP_DIR/"
-	echo "==> K50S 内核补丁已复制到 ${KP_DIR}/"
+	echo "==> K50S 内核补丁已复制到 ${KP_DIR}/（源: ${SRC_PATCH_DIR##*/}）"
 fi
 
 # --- 部署 rc.local（本 workflow 只跑 part1+part2，diy-part3 的 rc.local 拷贝不会执行）---

@@ -1,0 +1,26 @@
+From: xiaobao <xiaobao@local>
+Date: Fri, 21 Aug 2026 13:05:00 +0800
+Subject: [PATCH] PCI: dwc: rockchip: probe asynchronously (6.12)
+
+On ROCEOS K50S MAX (RK3568, PCIe3.0 x2 bifurcated 1+1 with two RTL8125),
+the lane1 endpoint (behind pcie3x1/fe270000) only becomes trainable AFTER the
+pcie3x2 (lane0, bifurcation master) controller probes, because its PERST# is
+wired to the x2 controller's reset line. With synchronous probing this can
+never work. Mark the driver PROBE_PREFER_ASYNCHRONOUS so all Rockchip PCIe
+host controllers probe in parallel.
+
+Signed-off-by: xiaobao <xiaobao@local>
+---
+ drivers/pci/controller/dwc/pcie-dw-rockchip.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/pci/controller/dwc/pcie-dw-rockchip.c
++++ b/drivers/pci/controller/dwc/pcie-dw-rockchip.c
+@@ -615,6 +615,7 @@
+ 	.driver = {
+ 		.name	= "rockchip-dw-pcie",
+ 		.of_match_table = rockchip_pcie_of_match,
++		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+ 		.suppress_bind_attrs = true,
+ 	},
+ 	.probe = rockchip_pcie_probe,
