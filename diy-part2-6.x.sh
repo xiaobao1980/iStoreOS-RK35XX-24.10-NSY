@@ -201,8 +201,22 @@ chmod 755 package/base-files/files/etc/rc.local
 echo "==> rc.local 已部署"
 
 # --- 在 uboot-rockchip/Makefile 注册新的 115200 变体 ---
+# DDR(TPL) blob 及提供它的 trusted-firmware-a 包名随分支漂移，写死会导致
+# 另一条线 binman 报 "No such file or directory: ..._v1.xx.bin"：
+#   24.10（内核 6.6）  → v1.21 + trusted-firmware-a-rk3568-e25
+#   25.12（内核 6.12） → v1.23 + trusted-firmware-a-rk3568-tpl-e25
+# 依探测到的 KVER 选择，保持 24.10 路径完全不变。Tpl 与其 DEPENDS 的 TFA
+# 变体必须成对（该 TFA 变体负责把对应 blob 安装进 STAGING_DIR_IMAGE）。
+if [ "$KVER" = "6.12" ]; then
+	K50S_TPL_BLOB="rk3568_ddr_1560MHz_uart2_m0_115200_v1.23.bin"
+	K50S_TFA_DEP="trusted-firmware-a-rk3568-tpl-e25"
+else
+	K50S_TPL_BLOB="rk3568_ddr_1560MHz_uart2_m0_115200_v1.21.bin"
+	K50S_TFA_DEP="trusted-firmware-a-rk3568-e25"
+fi
+echo "==> K50S U-Boot 变体: TPL=${K50S_TPL_BLOB} / DEPENDS=${K50S_TFA_DEP}"
 if [ -f "$UBOOT_MK" ] && ! grep -q "U-Boot/easepi-rk3568-uart2-115200" "$UBOOT_MK"; then
-	awk '
+	awk -v tpl="$K50S_TPL_BLOB" -v dep="$K50S_TFA_DEP" '
 	/^define U-Boot\/easepi-rk3568-rk809$/ { in_block=1 }
 	in_block && /^endef$/ {
 		print
@@ -210,8 +224,8 @@ if [ -f "$UBOOT_MK" ] && ! grep -q "U-Boot/easepi-rk3568-uart2-115200" "$UBOOT_M
 		print "define U-Boot/easepi-rk3568-uart2-115200"
 		print "  \$(U-Boot/rk3568/Default)"
 		print "  NAME:=Easepi RK3568 UART2 115200"
-		print "  TPL:=rk3568_ddr_1560MHz_uart2_m0_115200_v1.21.bin"
-		print "  DEPENDS:=+PACKAGE_u-boot-\$(1):trusted-firmware-a-rk3568-e25"
+		print "  TPL:=" tpl
+		print "  DEPENDS:=+PACKAGE_u-boot-\$(1):" dep
 		print "  UBOOT_CONFIG:=easepi-rk3568-uart2-115200"
 		print "  DEFAULT:=y"
 		print "endef"
