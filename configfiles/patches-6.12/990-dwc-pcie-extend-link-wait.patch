@@ -1,0 +1,29 @@
+From: xiaobao <xiaobao@local>
+Date: Fri, 21 Aug 2026 09:50:00 +0800
+Subject: [PATCH] PCI: dwc: extend link-up wait window to ~10s for slow-training endpoints (6.12)
+
+On ROCEOS K50S MAX (RK3568), the lane1 RTL8125 of the bifurcated PCIe3.0 x2
+(pcie3x1, fe270000) finishes link training later than the default ~1s
+dw_pcie_wait_for_link() window, so every boot logs "Phy link never came up"
+and the third 2.5G NIC is missing -- yet the endpoint is healthy (a later
+manual rescan finds it). Pure boot-time wait-window problem.
+
+Bump LINK_WAIT_MAX_RETRIES 10 -> 100 (~10s worst case). The loop breaks as
+soon as the link is up, so fast-link boards are unaffected.
+
+Signed-off-by: xiaobao <xiaobao@local>
+---
+ drivers/pci/controller/dwc/pcie-designware.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/pci/controller/dwc/pcie-designware.h
++++ b/drivers/pci/controller/dwc/pcie-designware.h
+@@ -61,7 +61,7 @@
+ 	set_bit(DW_PCIE_CAP_ ## _cap, &(_pci)->caps)
+ 
+ /* Parameters for the waiting for link up routine */
+-#define LINK_WAIT_MAX_RETRIES		10
++#define LINK_WAIT_MAX_RETRIES		100
+ #define LINK_WAIT_SLEEP_MS		90
+ 
+ /* Parameters for the waiting for iATU enabled routine */
