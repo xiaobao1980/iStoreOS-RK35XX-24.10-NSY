@@ -274,8 +274,10 @@ else
 fi
 
 # --- .config 追加设备选择 ---
-if ! grep -q "^CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_embedfire_lubancat_2n=y" .config 2>/dev/null; then
-	echo "CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_embedfire_lubancat_2n=y" >> .config
+# 注意：OpenWrt 机型 CONFIG 键保留连字符（与 friendlyarm_nanopi-r4s 一致），
+# 设备定义为 embedfire_lubancat-2n，故此处必须用连字符，不能写成下划线。
+if ! grep -q "^CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_embedfire_lubancat-2n=y" .config 2>/dev/null; then
+	echo "CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_embedfire_lubancat-2n=y" >> .config
 fi
 echo "==> .config 已更新 (LubanCat 2N)"
 
