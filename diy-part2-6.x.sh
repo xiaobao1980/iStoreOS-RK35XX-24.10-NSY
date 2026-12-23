@@ -20,6 +20,20 @@ if [ -f .config ]; then
 	sed -i -e 's/\r$//' -e '1s/^\xEF\xBB\xBF//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' .config
 fi
 
+# --------------------------------------------------
+# 探测目标内核版本路径（版本自感知）
+# istoreos-24.10 → 内核 6.6，target 下为 config-6.6 / patches-6.6；
+# istoreos-25.12 → 内核 6.12，target 下为 config-6.12 / patches-6.12。
+# 同一份源码树内数字版 config-*/patches-* 各只有一个，据此自动选取，
+# 让本脚本同时适配 24.10 与 25.12 两条构建线，无需硬编码。
+# --------------------------------------------------
+RK_TARGET="target/linux/rockchip"
+KCFG_FILE="$(ls ${RK_TARGET}/armv8/config-* 2>/dev/null | grep -E 'config-[0-9].*$' | head -1)"
+KP_DIR="$(ls -d ${RK_TARGET}/patches-* 2>/dev/null | grep -E 'patches-[0-9].*$' | head -1)"
+[ -n "$KCFG_FILE" ] || { echo "警告: 未探测到 config-* 内核配置，回退 config-6.6"; KCFG_FILE="${RK_TARGET}/armv8/config-6.6"; }
+[ -n "$KP_DIR" ]  || { echo "警告: 未探测到 patches-* 内核补丁目录，回退 patches-6.6"; KP_DIR="${RK_TARGET}/patches-6.6"; }
+echo "==> 内核配置: ${KCFG_FILE} / 补丁目录: ${KP_DIR}"
+
 # 修改uhttpd配置文件，启用nginx
 # sed -i "/.*uhttpd.*/d" .config
 # sed -i '/.*\/etc\/init.d.*/d' package/network/services/uhttpd/Makefile
@@ -40,9 +54,14 @@ for script in k50s-fstab-guard k50s-r8125-enable k50s-m2-enable k50s-brcmfmac-fw
 done
 
 
-# 追加自定义内核配置项
-echo "CONFIG_PSI=y
-CONFIG_KPROBES=y" >> target/linux/rockchip/armv8/config-6.6
+# 追加自定义内核配置项（写入探测到的内核配置文件，兼容 6.6/6.12）
+if [ -f "$KCFG_FILE" ]; then
+	echo "CONFIG_PSI=y
+CONFIG_KPROBES=y" >> "$KCFG_FILE"
+	echo "==> 已向 ${KCFG_FILE} 追加 CONFIG_PSI / CONFIG_KPROBES"
+else
+	echo "警告: ${KCFG_FILE} 不存在，跳过内核配置追加"
+fi
 
 
 # 集成CPU性能跑分脚本
@@ -116,9 +135,16 @@ wget https://github.com/xiaobao1980/files/releases/download/files/rtl8367b.tar.g
 tar -xvf rtl8367b.tar.gz
 
 
-# 复制dts设备树文件到指定目录下
-cp -a $GITHUB_WORKSPACE/configfiles/dts/rk3568/* target/linux/rockchip/dts/rk3568/
-cp -a $GITHUB_WORKSPACE/configfiles/dts/rk3588/* target/linux/rockchip/dts/rk3588/
+# 复制dts设备树文件到指定目录下（目标目录不存在则跳过，兼容不同版本 dts 布局）
+for soc in rk3568 rk3588; do
+	dst="target/linux/rockchip/dts/${soc}"
+	if [ -d "$GITHUB_WORKSPACE/configfiles/dts/${soc}" ] && [ -d "$dst" ]; then
+		cp -a "$GITHUB_WORKSPACE/configfiles/dts/${soc}/"* "$dst/"
+		echo "==> DTS 已复制: ${soc}"
+	else
+		echo "警告: 源或目标 DTS 目录缺失，跳过 ${soc}"
+	fi
+done
 
 
 # ============================================================
@@ -151,16 +177,18 @@ if [ -f "$GITHUB_WORKSPACE/configfiles/bootscript/rk3568-uart2-115200.bootscript
 	echo "==> bootscript rk3568-uart2-115200 已复制"
 fi
 
-# --- K50S MAX: 内核补丁复制到 target/linux/rockchip/patches-6.6（构建时 quilt 自动应用）---
+# --- K50S MAX: 内核补丁复制到探测到的 target patches-*（构建时 quilt 自动应用）---
 # 990-dwc-pcie-extend-link-wait.patch: lane1 训练慢，等待窗口 ~1s -> ~10s。
 # 992-pci-dw-rockchip-async-probe.patch: lane1 的 RTL8125 要等 pcie3x2
 # （bifurcation 主控）打 PERST 脉冲后才可训练；同步 probe 下 pcie3x2 必然
 # 在 pcie3x1 等待结束后才开始 → 永远训练不了。异步 probe 让两者并行。
 # （base dtsi 重排序已放弃：istoreos 补丁系列前置状态漂移 + dtc 删除重建不换序）
-if [ -d "$GITHUB_WORKSPACE/configfiles/patches-6.6" ]; then
-	mkdir -p target/linux/rockchip/patches-6.6
-	cp -a "$GITHUB_WORKSPACE/configfiles/patches-6.6/"* target/linux/rockchip/patches-6.6/
-	echo "==> K50S 内核补丁已复制到 target/linux/rockchip/patches-6.6/"
+# 补丁以 6.6 为基线；在 25.12/6.12 构建线若 quilt 报 fuzz/fail，需按 6.12 rebase。
+SRC_PATCH_DIR="$GITHUB_WORKSPACE/configfiles/patches-6.6"
+if [ -d "$SRC_PATCH_DIR" ]; then
+	mkdir -p "$KP_DIR"
+	cp -a "$SRC_PATCH_DIR/"* "$KP_DIR/"
+	echo "==> K50S 内核补丁已复制到 ${KP_DIR}/"
 fi
 
 # --- 部署 rc.local（本 workflow 只跑 part1+part2，diy-part3 的 rc.local 拷贝不会执行）---
