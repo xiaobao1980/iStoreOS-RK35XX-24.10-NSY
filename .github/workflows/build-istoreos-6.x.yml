@@ -145,14 +145,20 @@ jobs:
       run: |
         [ -e files ] && mv files openwrt/files
         [ -e $CONFIG_FILE_PATH ] && mv $CONFIG_FILE_PATH openwrt/$CONFIG_FILE
+        # 先跑 diy-part2：注入式机型（roceos_k50s_max / embedfire_lubancat-2n）
+        # 是在这一步才被写进 .config 的，所以机型过滤必须放在 diy 之后，
+        # 否则过滤时 .config 里还没有目标机型 → grep 不中 → 保留全部 32 机型。
+        chmod +x $DIY_P2_SH
+        cd openwrt
+        $GITHUB_WORKSPACE/$DIY_P2_SH
         # 按当前分支名只构建本分支机型，避免 release 中出现其它型号固件
         BRANCH="${GITHUB_REF_NAME}"
         case "$BRANCH" in
           k50s-max)
-            KEEP_DEVICES='roceos_k50s|roceos_k50s_max'
+            KEEP_DEVICES='roceos_k50s_max'
             ;;
           lubancat-2n)
-            KEEP_DEVICES='lubancat_2n'
+            KEEP_DEVICES='embedfire_lubancat-2n'
             ;;
           *)
             KEEP_DEVICES=''
@@ -160,17 +166,14 @@ jobs:
             ;;
         esac
         if [ -n "$KEEP_DEVICES" ]; then
-          if grep -qE "CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_($KEEP_DEVICES)=y" openwrt/.config; then
+          if grep -qE "CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_(${KEEP_DEVICES})=y" .config; then
             echo "==> 分支 $BRANCH 仅构建以下机型: $KEEP_DEVICES"
-            sed -i -E 's/^(CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_[_a-zA-Z0-9-]+)=y$/# \1 is not set/' openwrt/.config
-            sed -i -E "s/^# (CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_($KEEP_DEVICES)) is not set$/\1=y/" openwrt/.config
+            sed -i -E 's/^(CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_[_a-zA-Z0-9-]+)=y$/# \1 is not set/' .config
+            sed -i -E "s/^# (CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_(${KEEP_DEVICES})) is not set$/\1=y/" .config
           else
             echo "==> WARNING: 分支 $BRANCH 在 .config 中没有匹配机型，保留原有配置"
           fi
         fi
-        chmod +x $DIY_P2_SH
-        cd openwrt
-        $GITHUB_WORKSPACE/$DIY_P2_SH
 
     # - name: SSH 连接到 Actions
       # uses: P3TERX/ssh2actions@main
