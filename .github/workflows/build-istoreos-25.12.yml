@@ -146,6 +146,12 @@ jobs:
         chmod +x $DIY_P2_SH
         cd openwrt
         $GITHUB_WORKSPACE/$DIY_P2_SH
+        # 过滤前先跑一次 make defconfig：把 target 里带 DEFAULT:=y、但没写进
+        # .config 的机型(如 nanopi-r2s-plus / hinlink_h28k / radxa_rock-2a 等)
+        # 全部物化进 .config。否则下面的 sed 只能关掉"已列出的 =y 行",关不掉
+        # 这些未列出的缺省机型,它们会在下一步 defconfig 时被补选回来,表现为
+        # "只留 roceos_k50s_max 却仍产出 9 台"。物化后它们变成显式 =y,sed 才能关。
+        make defconfig
         # 按当前分支名只构建本分支机型，避免 release 中出现其它型号固件
         BRANCH="${GITHUB_REF_NAME}"
         case "$BRANCH" in
