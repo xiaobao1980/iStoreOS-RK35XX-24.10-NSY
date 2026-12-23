@@ -43,6 +43,29 @@ sed -i "s/:443/:4443/g" package/network/services/uhttpd/files/uhttpd.config
 cp -a $GITHUB_WORKSPACE/configfiles/etc/* package/base-files/files/etc/
 # ls package/base-files/files/etc/
 
+# --------------------------------------------------
+# 规避 apk 文件归属冲突（25.12 关键差异）
+# iStoreOS 25.12 起包管理器由 opkg 换成 apk：opkg 会静默让后装的包覆盖
+# 同名文件，apk 遇到两个包声明同一路径会直接报错、package/install 失败：
+#   ERROR: nginx-ssl-util: trying to overwrite etc/nginx/uci.conf.template
+#          owned by base-files.
+# 上面把 configfiles/etc 整体 cp 进 base-files，其中 nginx 的两个文件与 feed
+# 包 nginx-ssl-util 自带的同名文件撞车（24.10 用 opkg 无碍，故这里只在 25.12 暴露）。
+# 改放镜像级 files/ 叠加目录：它在所有包安装完成后整体覆盖进 rootfs，本身不是
+# "包"，不产生归属冲突，同时保留我们的定制（user root / client_max_body_size 0 /
+# 关闭请求缓冲 / 大 header 等）。24.10 走同一逻辑也无副作用。
+# --------------------------------------------------
+mkdir -p files/etc/nginx files/etc/config
+if [ -f package/base-files/files/etc/nginx/uci.conf.template ]; then
+	mv -f package/base-files/files/etc/nginx/uci.conf.template files/etc/nginx/uci.conf.template
+	rmdir package/base-files/files/etc/nginx 2>/dev/null
+	echo "==> nginx uci.conf.template：base-files 包 → 镜像 files/ 叠加（规避 apk 冲突）"
+fi
+if [ -f package/base-files/files/etc/config/nginx ]; then
+	mv -f package/base-files/files/etc/config/nginx files/etc/config/nginx
+	echo "==> nginx UCI 配置：base-files 包 → 镜像 files/ 叠加（规避 apk 冲突）"
+fi
+
 # K50S MAX init 脚本强制启用：避免 sysupgrade 保留配置时 /etc/rc.d/ 没同步
 # 导致 k50s-r8125-enable / k50s-m2-enable 不执行
 mkdir -p package/base-files/files/etc/rc.d
