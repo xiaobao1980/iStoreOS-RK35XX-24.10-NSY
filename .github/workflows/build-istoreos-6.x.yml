@@ -3,11 +3,22 @@ name: Build iStore OS 6.x
 on:
   repository_dispatch:
   workflow_dispatch:
-    # inputs:
-      # ssh:
-        # description: 'SSH connection to Actions'
-        # required: false
-        # default: 'false'
+    inputs:
+      device:
+        description: "构建机型：留空=按分支自动过滤；指定单机型=只构建它；all=不过滤(构建 .config 中全部机型)"
+        type: choice
+        required: false
+        default: ""
+        options:
+          - ""
+          - roceos_k50s_max
+          - embedfire_lubancat-2n
+          - all
+      lan_ip:
+        description: "管理地址：固件默认 LAN IP（写入 uci-defaults，刷机后后台即此地址），同时用于 release 说明"
+        type: string
+        required: false
+        default: "192.168.10.1"
 #  schedule:
 #   - cron: 0 16 * * *
 
@@ -142,35 +153,52 @@ jobs:
     - name: 加载自定义配置
       env:
         CONFIG_FILE_PATH: ${{ matrix.ARCHITECTURE }}/${{ env.CONFIG_FILE }}
+        INPUT_DEVICE: ${{ inputs.device }}
+        INPUT_LAN_IP: ${{ inputs.lan_ip }}
       run: |
         [ -e files ] && mv files openwrt/files
         [ -e $CONFIG_FILE_PATH ] && mv $CONFIG_FILE_PATH openwrt/$CONFIG_FILE
-        # 先跑 diy-part2：注入式机型（roceos_k50s_max / embedfire_lubancat-2n）
-        # 是在这一步才被写进 .config 的，所以机型过滤必须放在 diy 之后，
-        # 否则过滤时 .config 里还没有目标机型 → grep 不中 → 保留全部 32 机型。
+        # 管理地址自定义：在 diy-part2 之前改写固件默认 LAN IP 的 uci-defaults 脚本，
+        # 因 diy 会把 configfiles/etc/* 整体 cp 进 base-files，先改源文件才能随固件烘焙。
+        LAN_IP="${INPUT_LAN_IP:-192.168.10.1}"
+        if ! echo "$LAN_IP" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+          echo "==> WARNING: 输入的管理地址 '$LAN_IP' 不像合法 IPv4，回退 192.168.10.1"
+          LAN_IP="192.168.10.1"
+        fi
+        sed -i -E "s/network\.lan\.ipaddr='[^']*'/network.lan.ipaddr='${LAN_IP}'/" "$GITHUB_WORKSPACE/configfiles/etc/uci-defaults/zzz-set-lan-ip"
+        echo "==> 固件默认管理地址 LAN IP 设为: $LAN_IP"
+        # 先跑 diy-part2：注入式机型 embedfire_lubancat-2n 在这一步才被写进 .config，
+        # 故机型过滤必须放在 diy 之后，否则会保留全部 32 机型（release 出现 41 资产）。
         chmod +x $DIY_P2_SH
         cd openwrt
         $GITHUB_WORKSPACE/$DIY_P2_SH
         # 过滤前先跑一次 make defconfig：把 target 里带 DEFAULT:=y、但没写进
-        # .config 的机型(如 nanopi-r2s-plus / hinlink_h28k / radxa_rock-2a 等)
-        # 全部物化进 .config。否则下面的 sed 只能关掉"已列出的 =y 行",关不掉
-        # 这些未列出的缺省机型,它们会在下一步 defconfig 时被补选回来,表现为
-        # "只留 roceos_k50s_max 却仍产出 9 台"。物化后它们变成显式 =y,sed 才能关。
+        # .config 的机型全部物化进 .config,否则 sed 关不到这些"未列出的缺省机型",
+        # 它们会在下一步 defconfig 时被补选回来,导致本分支多机型过构建。
         make defconfig
-        # 按当前分支名只构建本分支机型，避免 release 中出现其它型号固件
+        # 机型选择：优先采用 dispatch 输入的 device；留空则回退按分支名自动过滤；
+        # all 表示不过滤、构建 .config 中全部机型。
         BRANCH="${GITHUB_REF_NAME}"
-        case "$BRANCH" in
-          k50s-max)
-            KEEP_DEVICES='roceos_k50s_max'
-            ;;
-          lubancat-2n)
-            KEEP_DEVICES='embedfire_lubancat-2n'
-            ;;
-          *)
-            KEEP_DEVICES=''
-            echo "==> 分支 $BRANCH 未配置机型过滤，继续构建 .config 中所有设备"
-            ;;
-        esac
+        if [ -n "$INPUT_DEVICE" ] && [ "$INPUT_DEVICE" != "all" ]; then
+          KEEP_DEVICES="$INPUT_DEVICE"
+          echo "==> 使用 dispatch 指定机型: $KEEP_DEVICES"
+        elif [ "$INPUT_DEVICE" = "all" ]; then
+          KEEP_DEVICES=''
+          echo "==> dispatch 选择 all：不过滤，构建 .config 中所有机型"
+        else
+          case "$BRANCH" in
+            lubancat-2n)
+              KEEP_DEVICES='embedfire_lubancat-2n'
+              ;;
+            k50s-max)
+              KEEP_DEVICES='roceos_k50s_max'
+              ;;
+            *)
+              KEEP_DEVICES=''
+              echo "==> 分支 $BRANCH 未配置机型过滤，继续构建 .config 中所有设备"
+              ;;
+          esac
+        fi
         if [ -n "$KEEP_DEVICES" ]; then
           if grep -qE "CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_(${KEEP_DEVICES})=y" .config; then
             echo "==> 分支 $BRANCH 仅构建以下机型: $KEEP_DEVICES"
@@ -240,6 +268,8 @@ jobs:
     - name: 生成发布标签
       id: tag
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
+      env:
+        LAN_IP: ${{ inputs.lan_ip }}
       run: |
         echo "release_tag=$(date +"%Y.%m.%d-%H.%M")-${{ matrix.ARCHITECTURE }}" >> ${GITHUB_OUTPUT}
         touch release.txt
@@ -252,7 +282,7 @@ jobs:
 
         ⏱️ 编译时间: $(date +"%Y年%m月%d日%H时%M分")
 
-        🌐 管理地址: 192.168.10.1
+        🌐 管理地址: ${LAN_IP:-192.168.10.1}
 
         👤 用户名: root
 
