@@ -150,6 +150,10 @@ jobs:
         chmod +x $DIY_P2_SH
         cd openwrt
         $GITHUB_WORKSPACE/$DIY_P2_SH
+        # 过滤前先跑一次 make defconfig：把 target 里带 DEFAULT:=y、但没写进
+        # .config 的机型全部物化进 .config,否则 sed 关不到这些"未列出的缺省机型",
+        # 它们会在下一步 defconfig 时被补选回来,导致本分支多机型过构建。
+        make defconfig
         # 只构建本分支机型，避免 release 中出现其它型号固件
         BRANCH="${GITHUB_REF_NAME}"
         case "$BRANCH" in
@@ -245,7 +249,7 @@ jobs:
 
         ⏱️ 编译时间: $(date +"%Y年%m月%d日%H时%M分")
 
-        🌐 管理地址: 192.168.100.1
+        🌐 管理地址: 192.168.10.1
 
         👤 用户名: root
 
