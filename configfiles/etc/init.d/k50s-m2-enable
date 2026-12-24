@@ -1,0 +1,121 @@
+#!/bin/sh /etc/rc.common
+# ============================================================================
+# K50S MAX M.2 桥重新授权 + 兜底挂载 — 启动中早段跑（START=26）
+# ----------------------------------------------------------------------------
+# k50s-fstab-guard（START=05）在启动早期把 JMS583 USB-UAS 桥（152d:0583）
+# 断开（authorized=0），使启动期根本不创建 /dev/sda，杜绝任何 180s SCSI 超时。
+#
+# 本脚本在启动中早段（START=26，晚于 fstab/overlay 挂载）把桥重新授权
+# （authorized=1），并等待 /dev/sda 出现。若 hotplug 未及时挂载，则直接兜底
+# 挂载到 /mnt/m2。
+#
+# 效果：
+#   * 无 M.2  -> 桥不存在，本脚本无操作，启动已秒进。
+#   * 有 M.2  -> 启动中早段重新识别并挂载为数据盘，不阻塞启动。
+#
+# 仅对 roceos,k50s* 板型生效。
+# ============================================================================
+
+START=26
+
+M2_MP="/mnt/m2"
+
+m2_bridge_path() {
+    for d in /sys/bus/usb/devices/*; do
+        [ -r "$d/idVendor" ] || continue
+        local vid=$(cat "$d/idVendor" 2>/dev/null | tr '[:upper:]' '[:lower:]')
+        local pid=$(cat "$d/idProduct" 2>/dev/null | tr '[:upper:]' '[:lower:]')
+        [ "$vid" = "152d" ] || continue
+        [ "$pid" = "0583" ] || continue
+        echo "$d"
+        return 0
+    done
+    return 1
+}
+
+mount_m2() {
+    for dev in sda1 sda; do
+        [ -b "/dev/$dev" ] || continue
+        mountpoint -q "$M2_MP" 2>/dev/null && return 0
+        mkdir -p "$M2_MP"
+        if mount -o rw,nosuid,nodev,noexec "/dev/$dev" "$M2_MP" 2>/dev/null; then
+            logger -t k50s-m2-enable "mounted /dev/$dev -> $M2_MP"
+            return 0
+        fi
+        if mount "/dev/$dev" "$M2_MP" 2>/dev/null; then
+            logger -t k50s-m2-enable "mounted /dev/$dev -> $M2_MP (fallback opts)"
+            return 0
+        fi
+    done
+    return 1
+}
+
+boot() {
+    local board=""
+    if [ -r /proc/device-tree/compatible ]; then
+        board=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | tr '[:upper:]' '[:lower:]')
+    fi
+    case "$board" in
+        *k50s*) ;;
+        *) return 0 ;;
+    esac
+
+    local bridge=$(m2_bridge_path)
+    if [ -z "$bridge" ]; then
+        logger -t k50s-m2-enable "JMS583 M.2 bridge not found, nothing to enable"
+        return 0
+    fi
+
+    # 重活在后台：过启动早期关键阶段（fstab/overlay 已挂载）后再重新授权
+    (
+        sleep 10
+        if [ "$(cat "$bridge/authorized" 2>/dev/null)" != "1" ]; then
+            echo 1 > "$bridge/authorized" 2>/dev/null
+            logger -t k50s-m2-enable "re-authorized JMS583 M.2 bridge $bridge"
+        else
+            logger -t k50s-m2-enable "JMS583 M.2 bridge $bridge already authorized, forcing rescan"
+            echo 1 > "$bridge/authorized" 2>/dev/null
+        fi
+
+        # The JMS583 bridge (152d:0583) is board-resident and always enumerates,
+        # even with no M.2 module seated. Only when a module is inserted does a
+        # downstream child device (e.g. 2-1.2) appear. Detect that child first:
+        # no child => no SSD installed => nothing to mount (info, not a WARN).
+        local bn=$(basename "$bridge")
+        local child=""
+        for i in $(seq 1 5); do
+            for c in "$bridge"/"$bn".[0-9]*; do
+                [ -e "$c" ] || continue
+                child="$c"
+                break 2
+            done
+            sleep 1
+        done
+
+        if [ -z "$child" ]; then
+            logger -t k50s-m2-enable "no downstream device behind $bridge — no M.2 SSD installed, skip"
+            return 0
+        fi
+
+        local found=0
+        for i in $(seq 1 20); do
+            if [ -b /dev/sda ] || [ -b /dev/sda1 ]; then
+                found=1
+                break
+            fi
+            sleep 1
+        done
+
+        if [ "$found" = "1" ]; then
+            if ! mountpoint -q "$M2_MP" 2>/dev/null; then
+                mount_m2
+            else
+                logger -t k50s-m2-enable "M.2 already mounted at $M2_MP by hotplug"
+            fi
+        else
+            logger -t k50s-m2-enable "WARN: /dev/sda did not appear within 20s after re-authorizing $bridge (downstream device present but no block dev)"
+        fi
+    ) &
+
+    return 0
+}
