@@ -1,12 +1,21 @@
-name: Build iStoreOS 25.12
+name: Build iStoreOS
 
-# 独立构建线：与 build-istoreos-6.x.yml（iStoreOS 24.10）互不影响，单独触发。
-# 源码分支固定 istoreos-25.12（内核 6.12）。K50S 机型适配、内核 config/补丁路径
-# 由 diy-part2-6.x.sh 自动探测 target 下的 config-*/patches-* 完成，无需硬编码。
+# 统一构建线：一个表单选 iStoreOS 版本（24.10 / 25.12）+ 机型 + 管理地址。
+# 源码分支由 version 输入映射：24.10→istoreos-24.10（内核 6.6）、
+# 25.12→istoreos-25.12（内核 6.12）。K50S/LubanCat 机型适配、内核 config/补丁
+# 路径由 diy-part2-6.x.sh 自动探测 target 下的 config-*/patches-* 完成，无需硬编码。
 on:
   repository_dispatch:
   workflow_dispatch:
     inputs:
+      version:
+        description: "iStoreOS 版本（决定源码分支与内核：24.10→6.6 / 25.12→6.12）"
+        type: choice
+        required: true
+        default: "25.12"
+        options:
+          - "25.12"
+          - "24.10"
       device:
         description: "构建机型：留空=按分支自动过滤；指定单机型=只构建它；all=不过滤(构建 .config 中全部机型)"
         type: choice
@@ -43,7 +52,7 @@ jobs:
     strategy:
       matrix:
         REPO_BRANCH:
-          - istoreos-25.12
+          - ${{ inputs.version == '25.12' && 'istoreos-25.12' || 'istoreos-24.10' }}
         ARCHITECTURE:
           - armv8
         os:
@@ -268,14 +277,14 @@ jobs:
       env:
         LAN_IP: ${{ inputs.lan_ip }}
       run: |
-        echo "release_tag=$(date +"%Y.%m.%d-%H.%M")-${{ matrix.ARCHITECTURE }}-25.12" >> ${GITHUB_OUTPUT}
+        echo "release_tag=$(date +"%Y.%m.%d-%H.%M")-${{ matrix.ARCHITECTURE }}${{ inputs.version == '25.12' && '-25.12' || '' }}" >> ${GITHUB_OUTPUT}
         touch release.txt
         echo "
         💻 架构: ${{ matrix.ARCHITECTURE }}
 
         📂 源码: ${{ env.REPO_URL }}
 
-        🌳 分支: ${{ matrix.REPO_BRANCH }}（内核 6.12）
+        🌳 分支: ${{ matrix.REPO_BRANCH }}（内核 ${{ inputs.version == '25.12' && '6.12' || '6.6' }}）
 
         ⏱️ 编译时间: $(date +"%Y年%m月%d日%H时%M分")
 
