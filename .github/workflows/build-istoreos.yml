@@ -1,0 +1,320 @@
+name: Build iStoreOS
+
+# 统一构建线：一个表单选 iStoreOS 版本（24.10 / 25.12）+ 机型 + 管理地址。
+# 源码分支由 version 输入映射：24.10→istoreos-24.10（内核 6.6）、
+# 25.12→istoreos-25.12（内核 6.12）。K50S/LubanCat 机型适配、内核 config/补丁
+# 路径由 diy-part2-6.x.sh 自动探测 target 下的 config-*/patches-* 完成，无需硬编码。
+on:
+  repository_dispatch:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "iStoreOS 版本（决定源码分支与内核：24.10→6.6 / 25.12→6.12）"
+        type: choice
+        required: true
+        default: "25.12"
+        options:
+          - "25.12"
+          - "24.10"
+      device:
+        description: "构建机型：留空=按分支自动过滤；指定单机型=只构建它；all=不过滤(构建 .config 中全部机型)"
+        type: choice
+        required: false
+        default: ""
+        options:
+          - ""
+          - roceos_k50s_max
+          - embedfire_lubancat-2n
+          - all
+      lan_ip:
+        description: "管理地址：固件默认 LAN IP（写入 uci-defaults，刷机后后台即此地址），同时用于 release 说明"
+        type: string
+        required: false
+        default: "192.168.10.1"
+#  schedule:
+#   - cron: 0 16 * * *
+
+env:
+  REPO_URL: https://github.com/istoreos/istoreos
+  FEEDS_CONF: feeds.conf
+  CONFIG_FILE: .config
+  DIY_P1_SH: diy-part1-6.x.sh
+  DIY_P2_SH: diy-part2-6.x.sh
+  UPLOAD_BIN_DIR: true
+  UPLOAD_FIRMWARE: true
+  UPLOAD_RELEASE: true
+  TZ: Asia/Shanghai
+  GITHUB_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        REPO_BRANCH:
+          - ${{ inputs.version == '25.12' && 'istoreos-25.12' || 'istoreos-24.10' }}
+        ARCHITECTURE:
+          - armv8
+        os:
+          - ubuntu-22.04
+
+      fail-fast: false
+
+    steps:
+    - name: 合并磁盘
+      uses: easimon/maximize-build-space@master
+      with:
+        swap-size-mb: 1024
+        temp-reserve-mb: 100
+        root-reserve-mb: 1024
+
+    - name: 准备完成
+      uses: actions/checkout@main
+
+    - name: 创建工作目录
+      run: |
+        mkdir -p ${GITHUB_WORKSPACE}/workdir
+        chmod 755 ${GITHUB_WORKSPACE}/workdir
+        echo "WORKDIR_PATH=$PWD" >> $GITHUB_ENV
+        # 全局绕过 runner 偶发 CA 证书库损坏（CAfile: none），避免 git clone/feeds 偶发 TLS 失败
+        git config --global http.sslVerify false
+        git config --global https.sslVerify false
+
+    - name: 检查服务器配置
+      run: |
+        echo "若分配的服务器性能不足，务必及时取消，重新运行！"
+        echo -e "------------------------------- CPU信息 -------------------------------\n"
+        echo "CPU物理数量:$(cat /proc/cpuinfo| grep "physical id"| sort| uniq| wc -l)"
+        echo -e "CPU核心及版本信息: $(cat /proc/cpuinfo | grep name | cut -f2 -d: | uniq -c) \n"
+        echo -e "------------------------------- 内存信息 -------------------------------\n"
+        echo "已安装内存详细信息: "
+        sudo lshw -short -C memory | grep GiB
+        echo -e "\n"
+        echo -e "------------------------------- 磁盘信息 -------------------------------\n"
+        echo -e "磁盘数量: $(ls /dev/sd* | grep -v [1-9] | wc -l) \n"
+        echo "------------------------------- 磁盘详情 -------------------------------\n"
+        df -Th
+
+    - name: 初始化编译环境
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        echo "------------------------------- 更新并安装依赖 -------------------------------"
+        sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /etc/mysql /etc/php /usr/local/lib/android /opt/ghc
+        sudo -E apt-get -qq update
+        sudo -E apt-get -qq install $(cat $GITHUB_WORKSPACE/depends/${{ matrix.os }})
+        wget https://bootstrap.pypa.io/pip/3.6/get-pip.py
+        sudo python3 get-pip.py
+        sudo rm -rf get-pip.py
+        sudo pip install pyelftools
+        echo "------------------------------- 清理Docker镜像和软件 -------------------------------"
+        [ -n "$(docker images -q)" ] && docker rmi $(docker images -q)
+        docker image prune -a -f
+        sudo -E apt-get -y purge azure-cli ghc* zulu* hhvm llvm* firefox google* dotnet* powershell openjdk* adoptopenjdk* mysql* php* mongodb* dotnet* moby* snapd* android* || true
+        sudo -E apt-get -qq autoremove --purge
+        sudo -E apt-get -qq clean
+        echo "------------------------------- 设置时区 -------------------------------"
+        sudo timedatectl set-timezone "$TZ"
+
+    - name: 克隆源码
+      working-directory: ${{ env.WORKDIR_PATH }}/workdir
+      run: |
+        df -hT $PWD
+        git clone $REPO_URL -b ${{ matrix.REPO_BRANCH }} openwrt
+        ln -sf ${{ env.WORKDIR_PATH }}/workdir/openwrt $GITHUB_WORKSPACE/openwrt
+
+    - name: 缓存构建动作
+      uses: klever1988/cachewrtbuild@main
+      with:
+        ccache: 'true'
+        mixkey: ${{ matrix.os }}-${{ matrix.ARCHITECTURE }}-${{ matrix.REPO_BRANCH }}
+        prefix: ${{ github.workspace }}/openwrt
+
+    - name: 加载自定义 feeds
+      env:
+        FEEDS_CONF_PATH: ${{ matrix.ARCHITECTURE }}/${{ env.FEEDS_CONF }}
+      run: |
+        [ -e $FEEDS_CONF_PATH ] && mv $FEEDS_CONF_PATH openwrt/$FEEDS_CONF
+        chmod +x $DIY_P1_SH
+        cd openwrt
+        $GITHUB_WORKSPACE/$DIY_P1_SH
+
+    - name: 更新 feeds
+      run: |
+        cd openwrt
+        # 绕过 GitHub runner 偶发的 CA 证书库损坏（CAfile: none -> server certificate verification failed）
+        # 该问题会导致 ./scripts/feeds update -a 克隆第三方 feed 失败，与本仓库代码无关，属于构建机环境问题
+        git config --global http.sslVerify false
+        git config --global https.sslVerify false
+        for i in 1 2 3; do
+          echo "==> feeds update 第 ${i} 次尝试"
+          if ./scripts/feeds update -a; then
+            echo "feeds update 成功"
+            break
+          fi
+          echo "feeds update 第 ${i} 次失败，10s 后重试"
+          sleep 10
+        done
+
+    - name: 安装 feeds
+      run: cd openwrt && ./scripts/feeds install -a
+
+    - name: 加载自定义配置
+      env:
+        CONFIG_FILE_PATH: ${{ matrix.ARCHITECTURE }}/${{ env.CONFIG_FILE }}
+        INPUT_DEVICE: ${{ inputs.device }}
+        INPUT_LAN_IP: ${{ inputs.lan_ip }}
+      run: |
+        [ -e files ] && mv files openwrt/files
+        [ -e $CONFIG_FILE_PATH ] && mv $CONFIG_FILE_PATH openwrt/$CONFIG_FILE
+        # 管理地址自定义：把固件默认 LAN IP 的 uci-defaults 脚本改成 dispatch 输入值，
+        # 必须在 diy-part2 之前——diy 会把 configfiles/etc/* 整体 cp 进 base-files，
+        # 先改源文件才能让自定义 IP 随固件一起烘焙进 rootfs。
+        LAN_IP="${INPUT_LAN_IP:-192.168.10.1}"
+        if ! echo "$LAN_IP" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+          echo "==> WARNING: 输入的管理地址 '$LAN_IP' 不像合法 IPv4，回退 192.168.10.1"
+          LAN_IP="192.168.10.1"
+        fi
+        sed -i -E "s/network\.lan\.ipaddr='[^']*'/network.lan.ipaddr='${LAN_IP}'/" "$GITHUB_WORKSPACE/configfiles/etc/uci-defaults/zzz-set-lan-ip"
+        echo "==> 固件默认管理地址 LAN IP 设为: $LAN_IP"
+        # 先跑 diy-part2：注入式机型（roceos_k50s_max / embedfire_lubancat-2n）
+        # 是在这一步才被写进 .config 的，所以机型过滤必须放在 diy 之后，
+        # 否则过滤时 .config 里还没有目标机型 → grep 不中 → 保留全部 32 机型。
+        chmod +x $DIY_P2_SH
+        cd openwrt
+        $GITHUB_WORKSPACE/$DIY_P2_SH
+        # 过滤前先跑一次 make defconfig：把 target 里带 DEFAULT:=y、但没写进
+        # .config 的机型(如 nanopi-r2s-plus / hinlink_h28k / radxa_rock-2a 等)
+        # 全部物化进 .config。否则下面的 sed 只能关掉"已列出的 =y 行",关不掉
+        # 这些未列出的缺省机型,它们会在下一步 defconfig 时被补选回来,表现为
+        # "只留 roceos_k50s_max 却仍产出 9 台"。物化后它们变成显式 =y,sed 才能关。
+        make defconfig
+        # 机型选择：优先采用 dispatch 输入的 device；留空则回退按分支名自动过滤；
+        # all 表示不过滤、构建 .config 中全部机型。
+        BRANCH="${GITHUB_REF_NAME}"
+        if [ -n "$INPUT_DEVICE" ] && [ "$INPUT_DEVICE" != "all" ]; then
+          KEEP_DEVICES="$INPUT_DEVICE"
+          echo "==> 使用 dispatch 指定机型: $KEEP_DEVICES"
+        elif [ "$INPUT_DEVICE" = "all" ]; then
+          KEEP_DEVICES=''
+          echo "==> dispatch 选择 all：不过滤，构建 .config 中所有机型"
+        else
+          case "$BRANCH" in
+            k50s-max)
+              KEEP_DEVICES='roceos_k50s_max'
+              ;;
+            lubancat-2n)
+              KEEP_DEVICES='embedfire_lubancat-2n'
+              ;;
+            *)
+              KEEP_DEVICES=''
+              echo "==> 分支 $BRANCH 未配置机型过滤，继续构建 .config 中所有设备"
+              ;;
+          esac
+        fi
+        if [ -n "$KEEP_DEVICES" ]; then
+          if grep -qE "CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_(${KEEP_DEVICES})=y" .config; then
+            echo "==> 分支 $BRANCH 仅构建以下机型: $KEEP_DEVICES"
+            sed -i -E 's/^(CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_[_a-zA-Z0-9-]+)=y$/# \1 is not set/' .config
+            sed -i -E "s/^# (CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_(${KEEP_DEVICES})) is not set$/\1=y/" .config
+          else
+            echo "==> WARNING: 分支 $BRANCH 在 .config 中没有匹配机型，保留原有配置"
+          fi
+        fi
+
+    - name: 下载软件包
+      id: package
+      run: |
+        cd openwrt
+        make defconfig
+        make download -j8
+        find dl -size -1024c -exec ls -l {} \;
+        find dl -size -1024c -exec rm -f {} \;
+
+    - name: 编译固件
+      id: compile
+      run: |
+        cd openwrt
+        echo -e "$(nproc) thread compile"
+        if make -j$(nproc) || make -j1 || make -j1 V=s; then
+          echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
+          echo "status=success" >> ${GITHUB_OUTPUT}
+        else
+          echo "status=failure" >> ${GITHUB_OUTPUT}
+          exit 1
+        fi
+
+    - name: 检查磁盘空间
+      if: (!cancelled())
+      run: df -hT
+
+    - name: 上传 bin 文件夹
+      uses: actions/upload-artifact@main
+      if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
+      with:
+        name: OpenWrt_bin${{ env.FILE_DATE }}-25.12
+        path: openwrt/bin
+
+    - name: 整理固件文件
+      id: organize
+      if: env.UPLOAD_FIRMWARE == 'true' && !cancelled()
+      run: |
+        cd openwrt/bin/targets/*/*
+        rm -rf packages
+        echo "FIRMWARE=$PWD" >> $GITHUB_ENV
+        echo "status=success" >> ${GITHUB_OUTPUT}
+
+    - name: 上传固件目录
+      uses: actions/upload-artifact@main
+      if: steps.organize.outputs.status == 'success' && !cancelled()
+      with:
+        name: OpenWrt_firmware${{ env.FILE_DATE }}-25.12
+        path: ${{ env.FIRMWARE }}
+
+    - name: 生成发布标签
+      id: tag
+      if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
+      env:
+        LAN_IP: ${{ inputs.lan_ip }}
+      run: |
+        echo "release_tag=$(date +"%Y.%m.%d-%H.%M")-${{ matrix.ARCHITECTURE }}${{ inputs.version == '25.12' && '-25.12' || '' }}" >> ${GITHUB_OUTPUT}
+        touch release.txt
+        echo "
+        💻 架构: ${{ matrix.ARCHITECTURE }}
+
+        📂 源码: ${{ env.REPO_URL }}
+
+        🌳 分支: ${{ matrix.REPO_BRANCH }}（内核 ${{ inputs.version == '25.12' && '6.12' || '6.6' }}）
+
+        ⏱️ 编译时间: $(date +"%Y年%m月%d日%H时%M分")
+
+        🌐 管理地址: ${LAN_IP:-192.168.10.1}
+
+        👤 用户名: root
+
+        🔒 密码: password
+
+        📒 说明: 单网口设备默认网口为LAN，旁路由模式，需要接入主路由器后进后台查找对应IP地址访问，反之双网口设备默认网口为WAN+LAN，主路由模式。 " >> release.txt
+        echo "status=success" >> ${GITHUB_OUTPUT}
+
+    - name: 自动发布固件到 Releases
+      uses: softprops/action-gh-release@v2
+      if: steps.tag.outputs.status == 'success' && !cancelled()
+      with:
+        tag_name: ${{ steps.tag.outputs.release_tag }}
+        body_path: release.txt
+        files: ${{ env.FIRMWARE }}/*
+
+    - name: 删除运行记录
+      uses: xiaobao1980/delete-workflow-runs@main
+      with:
+        retain_days: 20
+        keep_minimum_runs: 15
+        token: ${{ env.GITHUB_TOKEN }}
+
+    - name: 删除自动发布的旧固件
+      uses: dev-drprasad/delete-older-releases@v0.3.3
+      if: env.UPLOAD_RELEASE == 'true' && !cancelled()
+      with:
+        keep_latest: 60
+        delete_tags: true
