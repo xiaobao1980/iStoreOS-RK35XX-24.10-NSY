@@ -276,6 +276,7 @@ define Device/roceos_k50s
   $(call Device/Legacy/rk3568,$(1))
   DEVICE_VENDOR := ROCEOS
   DEVICE_MODEL := K50S
+  SUPPORTED_DEVICES := roceos,k50s
   DEVICE_DTS := rk3568/rk3568-roceos-k50s
   UBOOT_DEVICE_NAME := easepi-rk3568-uart2-115200
   BOOT_SCRIPT := rk3568-uart2-115200
@@ -287,6 +288,7 @@ define Device/roceos_k50s_max
   $(call Device/Legacy/rk3568,$(1))
   DEVICE_VENDOR := ROCEOS
   DEVICE_MODEL := K50S MAX
+  SUPPORTED_DEVICES := roceos,k50s-max
   DEVICE_DTS := rk3568/rk3568-roceos-k50s-max
   UBOOT_DEVICE_NAME := easepi-rk3568-uart2-115200
   BOOT_SCRIPT := rk3568-uart2-115200
