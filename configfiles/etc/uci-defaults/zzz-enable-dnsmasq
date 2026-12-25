@@ -1,11 +1,9 @@
 #!/bin/sh
-# iStoreOS 25.12(apk) 线偶发 dnsmasq 未自启(/etc/rc.d 无软链)，导致全新首启
-# LAN 侧无 DHCP，客户端拿不到 IP、进不了后台。首启强制 enable 并拉起，
-# 确保默认 LAN(192.168.10.1) 的 DHCP 一定在。
-# zzz 前缀确保在 default-settings、zzz-set-lan-ip 之后执行。
-# 不用 set -e：enable/restart 个别返回值非 0 也要让脚本正常结束。
+# iStoreOS 25.12(apk) 线偶发 dnsmasq 未自启(/etc/rc.d 无软链)。这里只做早期
+# enable，保证开机自启软链存在；真正的 restart 由 zzz-set-lan-ip(字母序最后、
+# 且已补齐 ipaddr/netmask 之后)统一执行，避免在 IP/掩码落地前空跑一次。
+# 不用 set -e：个别返回值非 0 也要让脚本正常结束。
 
 /etc/init.d/dnsmasq enable 2>/dev/null || true
-/etc/init.d/dnsmasq restart 2>/dev/null || true
 
 exit 0

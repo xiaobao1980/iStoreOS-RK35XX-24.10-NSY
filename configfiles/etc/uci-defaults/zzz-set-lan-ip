@@ -1,12 +1,26 @@
 #!/bin/sh
-# ROCEOS K50S / K50S MAX: 将默认 LAN IP 从 iStoreOS 的 192.168.100.1
-# 改为 192.168.10.1。以 zzz 前缀确保在本仓库 clone 的 default-settings
-# 之后执行，覆盖其写入的 192.168.100.1。
-set -e
+# ROCEOS K50S / K50S MAX: 首启把默认 LAN 从 iStoreOS 的 192.168.100.1 改成
+# 192.168.10.1，并补齐 netmask。
+#
+# 根因：iStoreOS 25.12 全新首启时 LAN(proto=static) 只有 ipaddr、netmask 为空，
+#       dnsmasq 的 DHCP 池绑不到子网 → 客户端拿不到 IP、进不了后台，必须手动
+#       `uci set network.lan.netmask=... && /etc/init.d/network restart &&
+#       /etc/init.d/dnsmasq restart` 才恢复。这里在首启一次性补齐并拉起。
+#
+# 顺序：本文件按字母序在 zzz-enable-dnsmasq、zzz-m2-autodetect 之后(最后)执行，
+#       故在此统一做 network reload + dnsmasq restart，确保掩码/IP 落地后 DHCP 一定起。
+# 不用 set -e：个别 uci/服务返回值非 0 也要让脚本正常结束。
 
 if uci -q get network.lan >/dev/null 2>&1; then
+	uci -q set network.lan.proto='static'
 	uci -q set network.lan.ipaddr='192.168.10.1'
+	uci -q set network.lan.netmask='255.255.255.0'
 	uci -q commit network
 fi
+
+# 让新 IP/掩码生效，并强制拉起 dnsmasq(自带 enable 兜底)
+/etc/init.d/network reload 2>/dev/null || true
+/etc/init.d/dnsmasq enable 2>/dev/null || true
+/etc/init.d/dnsmasq restart 2>/dev/null || true
 
 exit 0
